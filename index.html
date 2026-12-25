@@ -9,7 +9,7 @@
 <title>Kar Yağdır</title>
 <style>
 :root{color-scheme:dark}
-*{box-sizing:border-box}
+*{box-sizing:border-box;touch-action:manipulation}
 html,body{margin:0;min-height:100%}
 body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:env(safe-area-inset-top) 32px env(safe-area-inset-bottom);font:17px -apple-system,system-ui,sans-serif;color:#fff;background:linear-gradient(#0a1233,#294880) fixed;text-align:center}
 main{width:100%;max-width:360px}
@@ -42,50 +42,56 @@ small{display:block;opacity:.8}
   </section>
 </main>
 <canvas id="sky"></canvas>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const load = k => { try { return localStorage.getItem(k) } catch { return null } };
 const save = (k, v) => { try { localStorage.setItem(k, v) } catch {} };
 const me = load('me') || Math.random().toString(36).slice(2);
 save('me', me);
-let room = load('room') || '', source = null, retry = 0;
-const url = () => 'https://ntfy.sh/karyagdir-' + room;
+let room = load('room') || '', client = null, latest = 0;
+const base = () => 'karyagdir/' + room + '/';
 
 function showSending(on) {
   $('status').textContent = on ? 'Karşı tarafa kar yağdırıyorsun ❄️' : 'Karşı tarafta hava açık';
 }
 
 function connect() {
-  clearTimeout(retry);
-  if (source) source.close();
-  source = null;
+  if (client) client.end(true);
+  client = null;
+  latest = 0;
   $('pair').hidden = !!room;
   $('panel').hidden = !room;
+  $('err').textContent = '';
   if (!room || document.hidden) return;
   $('conn').textContent = 'Bağlanıyor…';
-  source = new EventSource(url() + '/sse?since=12h');
-  source.onopen = () => $('conn').textContent = 'Bağlı';
-  source.onerror = e => {
-    $('conn').textContent = 'Bağlanıyor…';
-    if (e.target.readyState === 2) { clearTimeout(retry); retry = setTimeout(connect, 5000); }
-  };
-  source.onmessage = e => {
-    const data = JSON.parse(e.data);
-    const [who, on] = (data.message || '').split('|');
-    if (data.event !== 'message' || (on !== '0' && on !== '1')) return;
-    who === me ? showSending(on === '1') : snow(on === '1');
-  };
+  if (!window.mqtt) { $('conn').textContent = 'Yüklenemedi, sayfayı yenileyin.'; return; }
+  client = mqtt.connect('wss://broker.emqx.io:8084/mqtt', { reconnectPeriod: 3000 });
+  client.on('connect', () => {
+    $('conn').textContent = 'Bağlı';
+    $('err').textContent = '';
+    client.subscribe(base() + '+', { qos: 1 });
+  });
+  client.on('close', () => $('conn').textContent = 'Bağlanıyor…');
+  client.on('message', (topic, payload) => {
+    const [on, time] = payload.toString().split('|');
+    if (on !== '0' && on !== '1') return;
+    if (topic === base() + me) return showSending(on === '1');
+    if (Number(time) < latest) return;
+    latest = Number(time);
+    snow(on === '1');
+  });
 }
 
-async function send(on) {
-  try {
-    const res = await fetch(url(), { method: 'POST', body: me + '|' + (on ? 1 : 0) });
-    if (!res.ok) throw new Error();
-    showSending(on);
-    $('err').textContent = '';
-  } catch {
-    $('err').textContent = 'Gönderilemedi, tekrar dene.';
+function send(on) {
+  if (!client || !client.connected) {
+    $('err').textContent = 'Henüz bağlanmadı, birkaç saniye sonra tekrar deneyin.';
+    return;
   }
+  client.publish(base() + me, (on ? 1 : 0) + '|' + Date.now(), { qos: 1, retain: true }, error => {
+    $('err').textContent = error ? 'Gönderilemedi: ' + error.message : '';
+    if (!error) showSending(on);
+  });
 }
 
 const sky = $('sky'), ctx = sky.getContext('2d');
