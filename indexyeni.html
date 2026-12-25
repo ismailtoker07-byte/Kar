@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kar">
+<title>Kar Yağdır</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;touch-action:manipulation}
+html,body{margin:0;min-height:100%}
+body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:env(safe-area-inset-top) 32px env(safe-area-inset-bottom);font:17px -apple-system,system-ui,sans-serif;color:#fff;background:linear-gradient(#0a1233,#294880) fixed;text-align:center}
+main{width:100%;max-width:360px}
+input,button{width:100%;font:inherit;border:0;border-radius:14px;padding:16px;margin:8px 0}
+input,button{background:#fff;color:#0a1233;text-align:center}
+button{font-weight:600}
+button.alt{background:rgba(255,255,255,.15);color:#fff}
+canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;opacity:0;transition:opacity 1s}
+canvas.on{opacity:1}
+[hidden]{display:none}
+small{display:block;opacity:.8}
+</style>
+</head>
+<body>
+<main>
+  <section id="pair">
+    <h1>❄️ Kar Yağdır</h1>
+    <p>İkiniz de aynı gizli kodu yazın.</p>
+    <input id="code" placeholder="örn: pamuk2847kedi" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <small id="hint">En az 8 harf veya rakam, Türkçe karakter kullanmadan</small>
+    <button id="join">Bağlan</button>
+  </section>
+  <section id="panel" hidden>
+    <p id="conn"></p>
+    <h2 id="status">Karşı tarafta hava açık</h2>
+    <button id="start">Kar yağsın</button>
+    <button id="stop" class="alt">Kar yağmasın</button>
+    <p id="err" role="alert"></p>
+    <button id="leave" class="alt">Kodu değiştir</button>
+  </section>
+</main>
+<canvas id="sky"></canvas>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const load = k => { try { return localStorage.getItem(k) } catch { return null } };
+const save = (k, v) => { try { localStorage.setItem(k, v) } catch {} };
+const me = load('me') || Math.random().toString(36).slice(2);
+save('me', me);
+let room = load('room') || '', client = null, latest = 0;
+const base = () => 'karyagdir/' + room + '/';
+
+function showSending(on) {
+  $('status').textContent = on ? 'Karşı tarafa kar yağdırıyorsun ❄️' : 'Karşı tarafta hava açık';
+}
+
+function connect() {
+  if (client) client.end(true);
+  client = null;
+  latest = 0;
+  $('pair').hidden = !!room;
+  $('panel').hidden = !room;
+  $('err').textContent = '';
+  if (!room || document.hidden) return;
+  $('conn').textContent = 'Bağlanıyor…';
+  if (!window.mqtt) { $('conn').textContent = 'Yüklenemedi, sayfayı yenileyin.'; return; }
+  client = mqtt.connect('wss://broker.emqx.io:8084/mqtt', { reconnectPeriod: 3000 });
+  client.on('connect', () => {
+    $('conn').textContent = 'Bağlı';
+    $('err').textContent = '';
+    client.subscribe(base() + '+', { qos: 1 });
+  });
+  client.on('close', () => $('conn').textContent = 'Bağlanıyor…');
+  client.on('message', (topic, payload) => {
+    const [on, time] = payload.toString().split('|');
+    if (on !== '0' && on !== '1') return;
+    if (topic === base() + me) return showSending(on === '1');
+    if (Number(time) < latest) return;
+    latest = Number(time);
+    snow(on === '1');
+  });
+}
+
+function send(on) {
+  if (!client || !client.connected) {
+    $('err').textContent = 'Henüz bağlanmadı, birkaç saniye sonra tekrar deneyin.';
+    return;
+  }
+  client.publish(base() + me, (on ? 1 : 0) + '|' + Date.now(), { qos: 1, retain: true }, error => {
+    $('err').textContent = error ? 'Gönderilemedi: ' + error.message : '';
+    if (!error) showSending(on);
+  });
+}
+
+const sky = $('sky'), ctx = sky.getContext('2d');
+const flakes = Array.from({ length: 220 }, () => ({
+  x: Math.random(), delay: Math.random() * .8, speed: 50 + Math.random() * 90,
+  r: 1.5 + Math.random() * 3, phase: Math.random() * 6.28
+}));
+let snowing = false, start = 0, frame = 0;
+
+function snow(on) {
+  if (on === snowing) return;
+  snowing = on;
+  sky.classList.toggle('on', on);
+  if (on) {
+    cancelAnimationFrame(frame);
+    start = performance.now();
+    frame = requestAnimationFrame(draw);
+  }
+}
+
+function draw(now) {
+  const k = devicePixelRatio || 1, w = sky.clientWidth, h = sky.clientHeight;
+  if (sky.width !== Math.round(w * k) || sky.height !== Math.round(h * k)) {
+    sky.width = Math.round(w * k);
+    sky.height = Math.round(h * k);
+  }
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#fff';
+  const t = (now - start) / 1000;
+  for (const f of flakes) {
+    const fallen = t * f.speed - f.delay * h + 100;
+    if (fallen <= 0) continue;
+    ctx.globalAlpha = f.r / 5;
+    ctx.beginPath();
+    ctx.arc(f.x * w + Math.sin(t + f.phase) * 20, fallen % (h + 20) - 10, f.r, 0, 6.29);
+    ctx.fill();
+  }
+  if (snowing) frame = requestAnimationFrame(draw);
+}
+
+$('join').onclick = () => {
+  const code = $('code').value.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 40);
+  if (code.length < 8) { $('hint').textContent = 'Kod en az 8 harf veya rakam olmalı.'; return; }
+  room = code;
+  save('room', room);
+  connect();
+};
+$('start').onclick = () => send(true);
+$('stop').onclick = () => send(false);
+$('leave').onclick = () => {
+  room = '';
+  save('room', '');
+  snow(false);
+  showSending(false);
+  connect();
+};
+document.addEventListener('visibilitychange', connect);
+connect();
+</script>
+</body>
+</html>
