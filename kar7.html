@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kar">
+<title>Kar Yağdır</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;touch-action:manipulation}
+html,body{margin:0;min-height:100%}
+body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:env(safe-area-inset-top) 32px env(safe-area-inset-bottom);font:17px -apple-system,system-ui,sans-serif;color:#fff;background:linear-gradient(#0a1233,#294880) fixed;text-align:center}
+main{width:100%;max-width:360px}
+input,button{width:100%;font:inherit;border:0;border-radius:14px;padding:10px;margin:6px 0}
+input,button{background:#fff;color:#0a1233;text-align:center}
+button{font-weight:600}
+button.alt{background:rgba(255,255,255,.15);color:#fff}
+canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;opacity:0;transition:opacity 1s}
+canvas.on{opacity:1}
+[hidden]{display:none}
+small{display:block;opacity:.8}
+.row{display:flex;gap:10px;justify-content:center}
+.row button,#leave,#sound,#reset{width:auto;padding:9px 16px;font-size:15px}
+.pick{display:block;margin:12px;font-size:15px;text-decoration:underline}
+html{background:#040820}
+body{min-height:100dvh;align-items:flex-end;background:none;padding:0 26px calc(env(safe-area-inset-bottom) + 22px)}
+main{position:relative;z-index:3;padding:8px 0;text-shadow:0 1px 3px #000,0 0 8px #000}
+button,input{text-shadow:none}
+button.alt{background:rgba(10,14,40,.55)}
+canvas{z-index:1}
+#city{position:fixed;inset:0;width:100%;height:100%;z-index:0}
+.frame{position:fixed;inset:0;z-index:2;pointer-events:none;border:14px solid #4a2d1c;border-top-width:calc(14px + env(safe-area-inset-top));box-shadow:inset 0 0 0 3px #7a5034,inset 0 0 50px rgba(0,0,0,.7)}
+.frame::before,.frame::after{content:"";position:absolute;background:#4a2d1c}
+.frame::before{left:50%;margin-left:-4px;width:8px;top:0;bottom:0}
+.frame::after{top:30%;left:0;right:0;height:8px}
+.curtain{position:fixed;top:0;left:0;width:46px;height:58%;z-index:2;pointer-events:none;background:repeating-linear-gradient(90deg,#8e1b2c 0 9px,#5c0f1c 9px 15px);border-radius:0 0 100% 0}
+.curtain.right{left:auto;right:0;border-radius:0 0 0 100%}
+h1{font-size:22px;margin:4px}
+p{margin:4px}
+#err:empty{display:none}
+#status{font-size:16px;margin:6px}
+#question{font-size:14px;margin:6px}
+#partner{display:block;width:160px;margin:6px auto;padding:6px;font-size:16px}
+summary{font-size:14px;opacity:.85;padding:6px}
+.blink{animation:blink 2s ease-in-out infinite}
+@keyframes blink{50%{opacity:.25}}
+</style>
+</head>
+<body>
+<svg id="city" viewBox="0 0 400 800" preserveAspectRatio="xMidYMid slice" aria-hidden="true"></svg>
+<div class="curtain"></div><div class="curtain right"></div>
+<div class="frame"></div>
+<main>
+  <section id="pair">
+    <h1>❄️ Kar Yağdır</h1>
+    <p>İkiniz de aynı gizli kodu yazın.</p>
+    <input id="code" placeholder="örn: pamuk2847kedi" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <small id="hint">En az 8 harf veya rakam, Türkçe karakter kullanmadan</small>
+    <button id="join">Bağlan</button>
+  </section>
+  <section id="panel" hidden>
+    <p id="conn"></p>
+    <button id="sound" class="alt">🔔 Sesi aç</button>
+    <h2 id="status">Karşı tarafta hava açık</h2>
+    <div id="ask" hidden>
+      <h2 id="question" role="alert"></h2>
+      <div class="row">
+        <button id="yes">Evet, dursun</button>
+        <button id="no" class="alt">Hayır, yağsın</button>
+      </div>
+      <hr>
+    </div>
+    <div class="row">
+      <button id="start">Kar yağsın</button>
+      <button id="stop" class="alt">Kar yağmasın</button>
+    </div>
+    <p id="err" role="alert"></p>
+    <details>
+    <summary>⚙️ Ayarlar</summary>
+    <label class="pick">🎵 Kendi müziğini seç<input id="file" type="file" accept="audio/*" hidden></label>
+    <button id="reset" class="alt">Deck the Halls’a dön</button>
+    <small>Karşındakinin adı</small>
+    <input id="partner" placeholder="örn: Tuba" maxlength="20" autocorrect="off">
+    <button id="leave" class="alt">Kodu değiştir</button>
+    </details>
+  </section>
+</main>
+<canvas id="sky"></canvas>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const load = k => { try { return localStorage.getItem(k) } catch { return null } };
+const save = (k, v) => { try { localStorage.setItem(k, v) } catch {} };
+const me = load('me') || Math.random().toString(36).slice(2);
+save('me', me);
+let room = load('room') || '', client = null, latest = 0;
+const base = () => 'karyagdir/' + room + '/';
+
+let partner = load('partner') || '', askTimer = 0;
+
+function question() {
+  $('question').textContent = (partner || 'Karşıdaki') + ' dondu, kar dursun mu?';
+}
+
+function showSending(on, time) {
+  $('status').textContent = on ? 'Karşı tarafa kar yağdırıyorsun ❄️' : 'Karşı tarafta hava açık';
+  clearTimeout(askTimer);
+  $('ask').hidden = true;
+  if (!on) return;
+  askTimer = setTimeout(() => { question(); $('ask').hidden = false; },
+    Math.max(0, time + 60000 - Date.now()));
+}
+
+function connect() {
+  if (client) client.end(true);
+  client = null;
+  latest = 0;
+  $('pair').hidden = !!room;
+  $('panel').hidden = !room;
+  $('err').textContent = '';
+  if (!room || document.hidden) return;
+  $('conn').textContent = 'Bağlanıyor…';
+  if (!window.mqtt) { $('conn').textContent = 'Yüklenemedi, sayfayı yenileyin.'; return; }
+  client = mqtt.connect('wss://broker.emqx.io:8084/mqtt', { reconnectPeriod: 3000 });
+  client.on('connect', () => {
+    $('conn').textContent = 'Bağlı';
+    $('err').textContent = '';
+    client.subscribe(base() + '+', { qos: 1 });
+  });
+  client.on('close', () => $('conn').textContent = 'Bağlanıyor…');
+  client.on('message', (topic, payload) => {
+    const [on, time] = payload.toString().split('|');
+    if (on !== '0' && on !== '1') return;
+    if (topic === base() + me) return showSending(on === '1', Number(time));
+    if (Number(time) < latest) return;
+    latest = Number(time);
+    snow(on === '1');
+  });
+}
+
+function send(on) {
+  if (!client || !client.connected) {
+    $('err').textContent = 'Henüz bağlanmadı, birkaç saniye sonra tekrar deneyin.';
+    return;
+  }
+  const time = Date.now();
+  client.publish(base() + me, (on ? 1 : 0) + '|' + time, { qos: 1, retain: true }, error => {
+    $('err').textContent = error ? 'Gönderilemedi: ' + error.message : '';
+    if (!error) showSending(on, time);
+  });
+}
+
+const sky = $('sky'), ctx = sky.getContext('2d');
+const flakes = Array.from({ length: 220 }, () => ({
+  x: Math.random(), delay: Math.random() * .8, speed: 50 + Math.random() * 90,
+  r: 1.5 + Math.random() * 3, phase: Math.random() * 6.28
+}));
+let snowing = false, start = 0, frame = 0;
+
+const music = new Audio();
+music.loop = true;
+let unlocked = false;
+
+// Deck the Halls (geleneksel Galler ezgisi, kamu malı), zil sesiyle tarayıcıda üretilir
+function bells() {
+  const rate = 22050, beat = .36;
+  // [nota numarası, vuruş]
+  const read = str => str.split(' ').map(n => n.split(':').map(Number));
+  const a = read('79:1.5 77:.5 76:1 74:1 72:1 74:1 76:1 72:1 74:.5 76:.5 77:.5 74:.5 76:1.5 74:.5 72:1 71:1 72:2');
+  const b = read('74:1.5 76:.5 77:1 74:1 76:1.5 77:.5 79:1 74:1 76:.5 78:.5 79:1 81:.5 83:.5 84:1 83:1 81:1 79:2');
+  const c = read('79:1.5 77:.5 76:1 74:1 72:1 74:1 76:1 72:1 81:.5 81:.5 81:.5 81:.5 79:1.5 77:.5 76:1 74:1 72:2');
+  const song = [...a, ...a, ...b, ...c];
+  const bass = [48,48,43,48, 48,48,43,48, 43,48,50,43, 48,48,41,48];
+  const data = new Float32Array(Math.ceil(rate * (.1 + bass.length * 4 * beat)));
+  const ring = (note, at, volume) => {
+    const freq = 440 * 2 ** ((note - 69) / 12), from = Math.floor(at * rate);
+    for (let i = 0; i < rate; i++) {
+      const t = i / rate;
+      data[(from + i) % data.length] += volume * Math.min(1, t * 200) * Math.exp(-t * 5) *
+        (Math.sin(6.2832 * freq * t) + .4 * Math.exp(-t * 8) * Math.sin(6.2832 * freq * 2.76 * t));
+    }
+  };
+  let at = .1;
+  for (const [note, length] of song) {
+    ring(note, at, .3);
+    at += length * beat;
+  }
+  bass.forEach((note, bar) => ring(note, .1 + bar * 4 * beat, .14));
+  const view = new DataView(new ArrayBuffer(44 + data.length * 2));
+  const text = (o, str) => [...str].forEach((c, i) => view.setUint8(o + i, c.charCodeAt(0)));
+  text(0, 'RIFF'); view.setUint32(4, 36 + data.length * 2, true); text(8, 'WAVEfmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  text(36, 'data'); view.setUint32(40, data.length * 2, true);
+  data.forEach((v, i) => view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 32767, true));
+  return new Blob([view], { type: 'audio/wav' });
+}
+
+// Seçilen müzik yalnızca bu telefonda saklanır
+function files(mode, action) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('kar', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('files');
+    open.onerror = reject;
+    open.onsuccess = () => {
+      const request = action(open.result.transaction('files', mode).objectStore('files'));
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = reject;
+    };
+  });
+}
+
+function playMusic() {
+  if (!snowing || document.hidden) return music.pause();
+  music.play().catch(() => { $('sound').hidden = false; });
+}
+
+function setMusic(blob) {
+  if (music.src) URL.revokeObjectURL(music.src);
+  music.src = URL.createObjectURL(blob);
+  playMusic();
+}
+
+// iPhone, sese ancak ekrana bir kez dokunulduktan sonra izin verir
+function unlock() {
+  if (unlocked) return;
+  music.play().then(() => {
+    unlocked = true;
+    $('sound').hidden = true;
+    if (!snowing) music.pause();
+  }).catch(() => {});
+}
+
+setMusic(bells());
+files('readonly', store => store.get('song')).then(file => file && setMusic(file)).catch(() => {});
+document.addEventListener('touchend', unlock);
+document.addEventListener('click', unlock);
+document.addEventListener('visibilitychange', playMusic);
+$('reset').onclick = () => {
+  files('readwrite', store => store.delete('song')).catch(() => {});
+  setMusic(bells());
+};
+$('file').onchange = () => {
+  const file = $('file').files[0];
+  if (!file) return;
+  setMusic(file);
+  files('readwrite', store => store.put(file, 'song')).catch(() => {});
+};
+
+function snow(on) {
+  if (on === snowing) return;
+  snowing = on;
+  sky.classList.toggle('on', on);
+  playMusic();
+  if (on) {
+    cancelAnimationFrame(frame);
+    start = performance.now();
+    frame = requestAnimationFrame(draw);
+  }
+}
+
+function draw(now) {
+  const k = devicePixelRatio || 1, w = sky.clientWidth, h = sky.clientHeight;
+  if (sky.width !== Math.round(w * k) || sky.height !== Math.round(h * k)) {
+    sky.width = Math.round(w * k);
+    sky.height = Math.round(h * k);
+  }
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#fff';
+  const t = (now - start) / 1000;
+  for (const f of flakes) {
+    const fallen = t * f.speed - f.delay * h + 100;
+    if (fallen <= 0) continue;
+    ctx.globalAlpha = f.r / 5;
+    ctx.beginPath();
+    ctx.arc(f.x * w + Math.sin(t + f.phase) * 20, fallen % (h + 20) - 10, f.r, 0, 6.29);
+    ctx.fill();
+  }
+  if (snowing) frame = requestAnimationFrame(draw);
+}
+
+$('join').onclick = () => {
+  const code = $('code').value.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 40);
+  if (code.length < 8) { $('hint').textContent = 'Kod en az 8 harf veya rakam olmalı.'; return; }
+  room = code;
+  save('room', room);
+  connect();
+};
+$('start').onclick = () => send(true);
+$('stop').onclick = () => send(false);
+$('yes').onclick = () => send(false);
+$('no').onclick = () => send(true);
+$('partner').value = partner;
+$('partner').oninput = () => {
+  partner = $('partner').value.trim();
+  save('partner', partner);
+  question();
+};
+$('leave').onclick = () => {
+  room = '';
+  save('room', '');
+  snow(false);
+  showSending(false);
+  connect();
+};
+// Pencereden görünen gece şehri
+function drawCity() {
+  const R = (a, b) => a + Math.random() * (b - a);
+  const rect = (x, y, w, h, fill, extra = '') => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" ${extra}/>`;
+  const dot = (x, y, r, fill) => `<circle class="blink" style="animation-delay:-${R(0, 2)}s" cx="${x}" cy="${y}" r="${r}" fill="${fill}"/>`;
+  const colors = ['#ff5a5a', '#ffd34d', '#5ad1ff', '#6dff8a'];
+  let out = '<defs><linearGradient id="night" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#040820"/><stop offset=".4" stop-color="#1d2a63"/><stop offset=".62" stop-color="#6b4675"/></linearGradient></defs>';
+  out += rect(0, 0, 400, 800, 'url(#night)');
+  for (let i = 0; i < 60; i++) out += dot(R(0, 400), R(0, 260), R(.4, 1.3), '#fff');
+  out += '<circle cx="290" cy="110" r="44" fill="#fff3c4" opacity=".15"/><circle cx="290" cy="110" r="25" fill="#fff3c4"/>';
+  const row = (base, low, high, fill, lit) => {
+    for (let x = -10; x < 400;) {
+      const w = R(36, 70), top = base - R(low, high);
+      out += rect(x, top, w, base - top + 20, fill) + rect(x - 2, top - 3, w + 4, 6, '#dfe8ff', 'rx="3"');
+      for (let y = top + 12; y < base - 14; y += 18)
+        for (let wx = x + 7; wx < x + w - 10; wx += 14)
+          if (Math.random() < lit) out += rect(wx, y, 7, 9, '#ffd27a', `opacity="${R(.5, 1)}"`);
+      x += w + R(2, 8);
+    }
+  };
+  row(450, 110, 220, '#1a2250', .25);
+  row(505, 60, 160, '#0d1232', .45);
+  out += '<path d="M0 500Q100 478 200 500T400 495V800H0Z" fill="#56689c"/>';
+  out += '<path d="M0 330Q200 420 400 330" fill="none" stroke="#1f3b2b" stroke-width="2"/>';
+  for (let i = 1; i < 20; i++) {
+    const t = i / 20;
+    out += dot(400 * t, 334 + 180 * t * (1 - t), 4, colors[i % 4]);
+  }
+  out += '<path d="M90 385L125 445H110L138 493H121L150 545H30L59 493H42L70 445H55Z" fill="#14502f"/>';
+  for (let i = 0; i < 24; i++) {
+    const y = R(410, 538);
+    out += dot(90 + R(-.33, .33) * (y - 385), y, 3, colors[i % 4]);
+  }
+  out += '<text x="90" y="392" text-anchor="middle" font-size="24" fill="#ffd34d">★</text>';
+  $('city').innerHTML = out;
+}
+drawCity();
+
+document.addEventListener('visibilitychange', connect);
+connect();
+</script>
+</body>
+</html>
